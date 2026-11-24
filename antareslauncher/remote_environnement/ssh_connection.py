@@ -14,6 +14,8 @@ import paramiko
 
 from typing_extensions import override
 
+from antareslauncher.disk_space import check_free_space
+
 RemotePath = PurePosixPath
 LocalPath = Path
 
@@ -63,6 +65,14 @@ def retry(
         return wrapper
 
     return decorator
+
+
+def _local_size(path: LocalPath) -> int:
+    """Size of a local file, 0 if it does not exist."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 class SshConnectionError(Exception):
@@ -294,8 +304,20 @@ class SshConnection:
             except socket.error as e:
                 self.logger.exception(f"socket.error: {socket.error}")
                 raise ConnectionFailedException(self.host, self.port, self.username) from e
+            except EOFError as e:
+                # The connection was closed during the SSH negotiation, right after the banners.
+                # Paramiko raises a bare `EOFError`, which is not an `SSHException`.
+                self.logger.exception("EOFError: connection closed during the SSH negotiation")
+                raise ConnectionFailedException(self.host, self.port, self.username) from e
 
-            yield client
+            try:
+                yield client
+            except (EOFError, ConnectionError) as e:
+                # The connection was lost while the client was in use (when opening a channel,
+                # for instance). It is reported as a connection failure, which every caller
+                # already handles: the commands are retried, the transfers report a failure.
+                self.logger.exception(f"{type(e).__name__}: connection lost")
+                raise ConnectionFailedException(self.host, self.port, self.username) from e
         finally:
             client.close()
 
@@ -443,6 +465,10 @@ class SshConnection:
 
         Returns:
             The paths of the downloaded files on the local filesystem.
+
+        Raises:
+            OSError: "No space left on device", if the local disk cannot hold the files.
+                Nothing is downloaded nor removed in that case.
         """
         try:
             return self._download_files(src_dir, dst_dir, (pattern,) + patterns, remove=remove)
@@ -489,6 +515,13 @@ class SshConnection:
                 files_to_download = [
                     f for f in remote_files if any(fnmatch.fnmatch(f, pattern) for pattern in patterns)
                 ]
+                # Give up before transferring anything if the local disk cannot hold the files:
+                # a download which fails halfway would be started again at each attempt.
+                # The local files of a previous attempt are overwritten: their space is available.
+                sizes = {file_attr.filename: file_attr.st_size or 0 for file_attr in remote_attrs}
+                required = sum(sizes[f] for f in files_to_download)
+                overwritten = sum(_local_size(dst_dir.joinpath(f)) for f in files_to_download)
+                check_free_space(dst_dir, required - overwritten)
                 # Monitor the download progression
                 monitor = DownloadMonitor(total_size, logger=self.logger)
                 # First get all, then delete all (for reentrancy)

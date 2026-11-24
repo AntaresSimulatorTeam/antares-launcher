@@ -1,3 +1,4 @@
+import logging
 import typing as t
 
 from antareslauncher.display.display_terminal import DisplayTerminal
@@ -8,6 +9,8 @@ from antareslauncher.remote_environnement.remote_environment_with_slurm import (
 from antareslauncher.study_dto import StudyDTO
 
 LOG_NAME = f"{__name__}.RetrieveController"
+
+logger = logging.getLogger(__name__)
 
 
 class StateUpdater:
@@ -36,12 +39,19 @@ class StateUpdater:
                 LOG_NAME,
             )
 
-    def run(self, study: StudyDTO) -> None:
+    def run(self, study: StudyDTO) -> t.Optional[Exception]:
         """Gets the job state flags from the environment and update the IStudyDTO flags then save study
+
+        Reading the state of a job changes nothing on the cluster and says nothing about the job:
+        whatever the error, the flags are left unchanged and the state is read again at the next call.
 
         Args:
             study: The study data transfer object
+
+        Returns:
+            The error which prevented reading the job state, `None` if the flags are up-to-date.
         """
+        error: t.Optional[Exception] = None
         if not study.done and not study.with_error:
             try:
                 # set current study job state flags
@@ -58,6 +68,16 @@ class StateUpdater:
                     f'Failed to retrieve updated status for study {study.name}": {exc}',
                     LOG_NAME,
                 )
+                error = exc
+            except Exception as exc:
+                # Unknown error (network, unexpected output...): the job may be fine as well.
+                # The state is read every few seconds: the traceback is only logged when the failure starts.
+                logger.error(
+                    f'Unexpected error while retrieving the status of study "{study.name}"'
+                    f" (JOBID={study.job_id}): {type(exc).__name__}: {exc}",
+                    exc_info=study.failing_since is None,
+                )
+                error = exc
 
         # set current study job state
         if study.with_error:
@@ -70,6 +90,7 @@ class StateUpdater:
             study.job_state = "Pending"
 
         self._show_job_state_message(study)
+        return error
 
     def run_on_list(self, studies: t.Sequence[StudyDTO]) -> None:
         self._display.show_message("Checking status of the studies:", LOG_NAME)

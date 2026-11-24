@@ -3,6 +3,7 @@ import dataclasses
 import json
 import typing as t
 
+from datetime import timedelta
 from pathlib import Path
 
 from antares.study.version import SolverMinorVersion
@@ -22,6 +23,7 @@ from antareslauncher.use_cases.kill_job.job_kill_controller import JobKillContro
 from antareslauncher.use_cases.launch.launch_controller import LaunchController
 from antareslauncher.use_cases.retrieve.retrieve_controller import RetrieveController
 from antareslauncher.use_cases.retrieve.state_updater import StateUpdater
+from antareslauncher.use_cases.retrieve.study_retriever import DEFAULT_MAX_FAILURE_DURATION
 from antareslauncher.use_cases.wait_loop_controller.wait_controller import WaitController
 
 # fmt: off
@@ -56,6 +58,9 @@ class MainParameters:
             to select the default partition as designated by the system administrator.
         quality_of_service: Extra `sbatch` option to request a quality of service for the job.
             QOS values can be defined for each user/cluster/account association in the Slurm database.
+        max_failure_duration: Maximum duration of a series of failed retrievals of a job
+            (unreachable cluster, local disk full, results not found). The job is kept and its
+            retrieval tried again during that time, then it is considered as failed.
     """
 
     json_dir: Path
@@ -66,6 +71,7 @@ class MainParameters:
     db_primary_key: str
     partition: str = ""
     quality_of_service: str = ""
+    max_failure_duration: timedelta = DEFAULT_MAX_FAILURE_DURATION
 
 
 def run_with(arguments: argparse.Namespace, parameters: MainParameters, show_banner: bool = False) -> None:
@@ -126,6 +132,7 @@ def run_with(arguments: argparse.Namespace, parameters: MainParameters, show_ban
         env=environment,
         display=display,
         state_updater=state_updater,
+        max_failure_duration=parameters.max_failure_duration,
     )
     slurm_queue_show = SlurmQueueShow(env=environment, display=display)
     check_queue_controller = CheckQueueController(

@@ -1,7 +1,9 @@
 import pytest
 
+import errno
 import io
 import logging
+import shutil
 import time
 
 from pathlib import Path, PurePosixPath
@@ -151,3 +153,72 @@ class TestSshConnection:
             call("/workspace/foo.txt", str(Path("/path/to/study/foo.txt")), ANY),
         ]
         assert sftp.remove.mock_calls == []
+
+    def test_download_files__not_enough_space(self, remote_attrs, ssh_mock, tmp_path):
+        """
+        Disk almost full: nothing is downloaded and the remote files are kept.
+        Otherwise, a retried download would transfer gigabytes at every polling cycle to fail again.
+        """
+        sftp = Mock(spec=paramiko.sftp_client.SFTPClient)
+        sftp.listdir_attr.return_value = remote_attrs
+        ssh_mock.open_sftp.return_value = sftp
+        dst_dir = tmp_path / "output"
+        dst_dir.mkdir()
+        # "foo.txt" (2 KiB) + "bar.zip" (50 KiB) are requested
+        almost_full = shutil.disk_usage(dst_dir)._replace(free=1024 * 51)
+
+        with patch("paramiko.SSHClient", return_value=ssh_mock), patch("shutil.disk_usage", return_value=almost_full):
+            config = {
+                "hostname": "slurm-server",
+                "username": "john.doe",
+                "password": "s3cr3T",
+            }
+            connection = SshConnection(config)
+            with pytest.raises(OSError) as ctx:
+                connection.download_files(PurePosixPath("/workspace"), dst_dir, "*.txt", "*.zip")
+
+        assert ctx.value.errno == errno.ENOSPC
+        assert sftp.get.mock_calls == []
+        assert sftp.remove.mock_calls == []
+
+    def test_download_files__space_of_a_previous_attempt_is_reused(self, remote_attrs, ssh_mock, tmp_path):
+        """A partial file left by a failed download is overwritten: its size counts as available."""
+        sftp = Mock(spec=paramiko.sftp_client.SFTPClient)
+        sftp.listdir_attr.return_value = remote_attrs
+        ssh_mock.open_sftp.return_value = sftp
+        dst_dir = tmp_path / "output"
+        dst_dir.mkdir()
+        dst_dir.joinpath("bar.zip").write_bytes(b"a" * 1024 * 40)
+        # 52 KiB are requested: 20 KiB are free, and 40 KiB are freed by overwriting the partial file
+        almost_full = shutil.disk_usage(dst_dir)._replace(free=1024 * 20)
+
+        with patch("paramiko.SSHClient", return_value=ssh_mock), patch("shutil.disk_usage", return_value=almost_full):
+            config = {
+                "hostname": "slurm-server",
+                "username": "john.doe",
+                "password": "s3cr3T",
+            }
+            connection = SshConnection(config)
+            actual = connection.download_files(PurePosixPath("/workspace"), dst_dir, "*.txt", "*.zip")
+
+        assert actual == [dst_dir / "foo.txt", dst_dir / "bar.zip"]
+
+    def test_download_files__unknown_disk_size(self, remote_attrs, ssh_mock, tmp_path):
+        """Some filesystems do not report their size: the files must be downloaded anyway."""
+        sftp = Mock(spec=paramiko.sftp_client.SFTPClient)
+        sftp.listdir_attr.return_value = remote_attrs
+        ssh_mock.open_sftp.return_value = sftp
+        dst_dir = tmp_path / "output"
+        dst_dir.mkdir()
+        unknown = shutil.disk_usage(dst_dir)._replace(total=0, used=0, free=0)
+
+        with patch("paramiko.SSHClient", return_value=ssh_mock), patch("shutil.disk_usage", return_value=unknown):
+            config = {
+                "hostname": "slurm-server",
+                "username": "john.doe",
+                "password": "s3cr3T",
+            }
+            connection = SshConnection(config)
+            actual = connection.download_files(PurePosixPath("/workspace"), dst_dir, "*.txt", "*.zip")
+
+        assert actual == [dst_dir / "foo.txt", dst_dir / "bar.zip"]

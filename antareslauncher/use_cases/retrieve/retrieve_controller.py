@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from antareslauncher.data_repo.data_repo_tinydb import DataRepoTinydb
 from antareslauncher.data_repo.data_reporter import DataReporter
 from antareslauncher.display.display_terminal import DisplayTerminal
@@ -7,7 +9,7 @@ from antareslauncher.use_cases.retrieve.download_final_zip import FinalZipDownlo
 from antareslauncher.use_cases.retrieve.final_zip_extractor import FinalZipExtractor
 from antareslauncher.use_cases.retrieve.log_downloader import LogDownloader
 from antareslauncher.use_cases.retrieve.state_updater import StateUpdater
-from antareslauncher.use_cases.retrieve.study_retriever import StudyRetriever
+from antareslauncher.use_cases.retrieve.study_retriever import DEFAULT_MAX_FAILURE_DURATION, StudyRetriever
 
 LOG_NAME = f"{__name__}.RetrieveController"
 
@@ -19,6 +21,7 @@ class RetrieveController:
         env: RemoteEnvironmentWithSlurm,
         display: DisplayTerminal,
         state_updater: StateUpdater,
+        max_failure_duration: timedelta = DEFAULT_MAX_FAILURE_DURATION,
     ):
         self.repo = repo
         self.env = env
@@ -35,6 +38,7 @@ class RetrieveController:
             remote_server_cleaner,
             zip_extractor,
             DataReporter(repo),
+            max_failure_duration=max_failure_duration,
         )
 
     @property
