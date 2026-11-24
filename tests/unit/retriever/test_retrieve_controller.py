@@ -1,6 +1,7 @@
 import pytest
 
 from copy import deepcopy
+from datetime import timedelta
 from unittest import mock
 from unittest.mock import call
 
@@ -31,6 +32,22 @@ class TestRetrieveController:
         # then
         self.display.show_message.assert_called_once_with("Retrieving all studies...", mock.ANY)
         my_retriever.study_retriever.retrieve.assert_called_once_with(started_study)
+
+    @pytest.mark.unit_test
+    def test_max_failure_duration_is_given_to_the_study_retriever(self):
+        my_retriever = RetrieveController(
+            self.data_repo,
+            self.env,
+            self.display,
+            self.state_updater_mock,
+            max_failure_duration=timedelta(hours=48),
+        )
+        assert my_retriever.study_retriever.max_failure_duration == timedelta(hours=48)
+
+    @pytest.mark.unit_test
+    def test_max_failure_duration_is_24_hours_by_default(self):
+        my_retriever = RetrieveController(self.data_repo, self.env, self.display, self.state_updater_mock)
+        assert my_retriever.study_retriever.max_failure_duration == timedelta(hours=24)
 
     @pytest.mark.unit_test
     def test_given_a_list_of_done_studies_when_all_studies_done_called_then_return_true(

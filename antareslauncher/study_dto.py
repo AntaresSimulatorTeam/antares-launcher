@@ -50,6 +50,10 @@ class StudyDTO:
     oversubscribe: bool = False
     run_at: t.Optional[datetime] = None
 
+    # Retrieval stage data
+    # Start of the current series of failed retrieval cycles, `None` if the last cycle went well.
+    failing_since: t.Optional[datetime] = None
+
     def __post_init__(self) -> None:
         self.name = Path(self.path).name
 
@@ -61,6 +65,7 @@ class StudyDTO:
         attrs = dict(**doc)
         attrs.pop("name", None)  # calculated
         attrs["antares_version"] = StudyVersion.parse(attrs["antares_version"])
-        if attrs.get("run_at"):
-            attrs["run_at"] = datetime.fromisoformat(attrs["run_at"])
+        for key in ("run_at", "failing_since"):
+            if attrs.get(key):
+                attrs[key] = datetime.fromisoformat(attrs[key])
         return cls(**attrs)
