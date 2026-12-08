@@ -187,11 +187,15 @@ class SshConnection:
         self._client = None
         self._home_dir = ""
         self.timeout = 10
+        self.attempts = 5
+        self.retry_delay = 5.0
+        self.last_error: BaseException | None = None
+        self.attempts_made = 0
         self.host = ""
         self.username = ""
         self.port = 22
         self.password = None
-        self.private_key: paramiko.RSAKey | paramiko.Ed25519Key | None = None
+        self.private_key: paramiko.PKey | None = None
 
         if config:
             self.logger.info("Loading ssh connection from config dictionary")
@@ -203,34 +207,35 @@ class SshConnection:
         self.initialize_home_dir()
         self.logger.info(f"Connection created with host = {self.host} and username = {self.username}")
 
-    def _init_public_key(self, key_file_name: str, key_password: str) -> bool:
-        """Initialises self.private_key
+    def _init_public_key(self, key_file_name: str, key_password: str | None) -> None:
+        """Loads self.private_key, trying each supported key type.
 
-        Args:
-            key_file_name: The file name of the private key
-
-        Returns:
-            True if a valid key was found, False otherwise
+        Raises:
+            InvalidConfigError: if the key cannot be loaded
         """
-        try:
-            self.private_key = paramiko.Ed25519Key.from_private_key_file(filename=key_file_name)
-            return True
-        except paramiko.SSHException:
+        errors = []
+        for key_class in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
             try:
-                self.private_key = paramiko.RSAKey.from_private_key_file(filename=key_file_name, password=key_password)
-                return True
-            except paramiko.SSHException:
-                self.private_key = None
-                return False
+                self.private_key = key_class.from_private_key_file(filename=key_file_name, password=key_password)
+                return
+            except (paramiko.SSHException, OSError) as e:
+                errors.append(f"{key_class.__name__}: {e}")
+        msg = f"cannot load private key '{key_file_name}' ({'; '.join(errors)})"
+        error = InvalidConfigError({"private_key_file": key_file_name}, msg)
+        self.logger.debug(str(error))
+        raise error
 
     def _init_from_config(self, config: t.Mapping[str, t.Any]) -> None:
         self.host = config.get("hostname", "")
         self.username = config.get("username", "")
         self.port = config.get("port", 22)
         self.password = config.get("password")
+        self.timeout = config.get("connect_timeout", self.timeout)
+        self.attempts = config.get("connection_attempts", self.attempts)
+        self.retry_delay = config.get("connection_retry_delay", self.retry_delay)
         key_password = config.get("key_password")
         if key_file := config.get("private_key_file"):
-            self._init_public_key(key_file_name=key_file, key_password=key_password)  # type: ignore
+            self._init_public_key(key_file_name=key_file, key_password=key_password)
         elif self.password is None:
             error = InvalidConfigError(config, "missing 'password'")
             self.logger.debug(str(error))
@@ -603,9 +608,21 @@ class SshConnection:
         return result_flag
 
     def test_connection(self) -> bool:
-        try:
-            with self.ssh_client():
-                return True
-        except ConnectionFailedException:
-            self.logger.error(REMOTE_CONNECTION_ERROR, exc_info=True)
-            return False
+        """
+        Checks the connection, retrying on transient failures (not on authentication failures).
+        On failure, `last_error` and `attempts_made` describe what happened.
+        """
+        self.attempts_made = 0
+        for attempt in range(1, max(self.attempts, 1) + 1):
+            self.attempts_made = attempt
+            try:
+                with self.ssh_client():
+                    return True
+            except ConnectionFailedException as e:
+                self.last_error = e.__cause__ or e
+                self.logger.error(f"{REMOTE_CONNECTION_ERROR} (attempt {attempt}/{self.attempts}): {self.last_error!r}")
+                if isinstance(self.last_error, paramiko.AuthenticationException):
+                    break
+                if attempt < self.attempts:
+                    time.sleep(self.retry_delay)
+        return False
