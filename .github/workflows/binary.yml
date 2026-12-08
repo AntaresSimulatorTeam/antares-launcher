@@ -39,7 +39,7 @@ jobs:
         run: |
           pyinstaller -F antareslauncher/advanced_launch.py -n Antares_Launcher-$(python setup.py --version)-${{ matrix.os }}
       - name: Archive Antares Launcher executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Antares_Launcher-${{ matrix.os }}
           path: dist/*
