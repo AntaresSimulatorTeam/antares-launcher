@@ -2,6 +2,7 @@ import pytest
 
 import io
 import logging
+import subprocess
 import time
 
 from pathlib import Path, PurePosixPath
@@ -151,3 +152,63 @@ class TestSshConnection:
             call("/workspace/foo.txt", str(Path("/path/to/study/foo.txt")), ANY),
         ]
         assert sftp.remove.mock_calls == []
+
+
+@pytest.mark.unit_test
+class TestConnectionRetryAndKeys:
+    CONFIG = {"hostname": "h", "username": "u", "password": "p", "connection_attempts": 3, "connection_retry_delay": 2}
+
+    def _conn(self, client):
+        client.exec_command.return_value = (io.BytesIO(b""), io.BytesIO(b"/home/u"), io.BytesIO(b""))
+        with patch("paramiko.SSHClient", return_value=client):
+            return SshConnection(self.CONFIG)
+
+    def _run(self, effects):
+        client = Mock(spec=paramiko.SSHClient)
+        conn = self._conn(client)
+        client.connect.reset_mock()
+        client.connect.side_effect = effects
+        with patch("paramiko.SSHClient", return_value=client), patch("time.sleep") as sleep:
+            return conn, conn.test_connection(), client, sleep
+
+    def test_first_attempt_ok(self):
+        _, ok, client, sleep = self._run([None])
+        assert ok and client.connect.call_count == 1
+        sleep.assert_not_called()
+
+    def test_transient_then_ok(self):
+        _, ok, client, sleep = self._run([TimeoutError("t"), None])
+        assert ok and client.connect.call_count == 2
+        sleep.assert_called_once_with(2)
+
+    def test_repeated_failure(self):
+        conn, ok, client, _ = self._run(paramiko.SSHException("banner"))
+        assert not ok and client.connect.call_count == 3
+        assert conn.attempts_made == 3 and "banner" in repr(conn.last_error)
+
+    def test_auth_failure_not_retried(self):
+        conn, ok, client, sleep = self._run(paramiko.AuthenticationException("no"))
+        assert not ok and client.connect.call_count == 1
+        sleep.assert_not_called()
+
+    @pytest.mark.parametrize("key_type", ["ed25519", "rsa", "ecdsa"])
+    @pytest.mark.parametrize("passphrase", [None, "secret"])
+    def test_key_loading(self, tmp_path, key_type, passphrase):
+        path = tmp_path / "key"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", key_type, "-N", passphrase or "", "-f", str(path)], check=True
+        )
+        client = Mock(spec=paramiko.SSHClient)
+        client.exec_command.return_value = (io.BytesIO(b""), io.BytesIO(b"/home/u"), io.BytesIO(b""))
+        with patch("paramiko.SSHClient", return_value=client):
+            conn = SshConnection({"hostname": "h", "username": "u", "private_key_file": str(path), "key_password": passphrase})
+        assert conn.private_key is not None
+
+    def test_bad_keys(self, tmp_path):
+        from antareslauncher.remote_environnement.ssh_connection import InvalidConfigError
+
+        bad = tmp_path / "bad"
+        bad.write_text("not a key")
+        for f in (bad, tmp_path / "missing"):
+            with pytest.raises(InvalidConfigError, match=f.name):
+                SshConnection({"hostname": "h", "username": "u", "password": "p", "private_key_file": str(f)})
