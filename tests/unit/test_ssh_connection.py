@@ -2,6 +2,7 @@ import pytest
 
 import io
 import logging
+import socket
 import time
 
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,7 @@ from paramiko.sftp_attr import SFTPAttributes
 from antareslauncher.remote_environnement.ssh_connection import (
     ConnectionFailedException,
     DownloadMonitor,
+    InvalidConfigError,
     SshConnection,
 )
 
@@ -151,3 +153,64 @@ class TestSshConnection:
             call("/workspace/foo.txt", str(Path("/path/to/study/foo.txt")), ANY),
         ]
         assert sftp.remove.mock_calls == []
+
+
+@pytest.mark.unit_test
+class TestConnectionRetry:
+    CONFIG = {"hostname": "h", "username": "u", "password": "p", "connection_attempts": 3}
+
+    def _conn(self, side_effect):
+        client = Mock(spec=paramiko.SSHClient)
+        client.exec_command.return_value = (io.BytesIO(b""), io.BytesIO(b"/home/u"), io.BytesIO(b""))
+        with patch("paramiko.SSHClient", return_value=client):
+            conn = SshConnection(self.CONFIG)
+        client.connect.side_effect = side_effect
+        return conn, client
+
+    def test_retry_then_success(self):
+        conn, client = self._conn([socket.timeout("t"), None])
+        with patch("paramiko.SSHClient", return_value=client), patch("time.sleep") as sleep:
+            assert conn.test_connection()
+        assert conn.attempts_made == 2
+        assert sleep.call_count == 1
+
+    def test_gives_up_with_cause(self):
+        conn, client = self._conn(socket.timeout("boom"))
+        with patch("paramiko.SSHClient", return_value=client), patch("time.sleep"):
+            assert not conn.test_connection()
+        assert conn.attempts_made == 3
+        assert "boom" in repr(conn.last_error)
+
+    def test_auth_failure_not_retried(self):
+        conn, client = self._conn(paramiko.AuthenticationException("no"))
+        with patch("paramiko.SSHClient", return_value=client), patch("time.sleep") as sleep:
+            assert not conn.test_connection()
+        assert conn.attempts_made == 1
+        sleep.assert_not_called()
+
+    def test_unloadable_key(self, tmp_path):
+        key = tmp_path / "notakey"
+        key.write_text("nope")
+        with pytest.raises(InvalidConfigError, match="notakey"):
+            SshConnection({**self.CONFIG, "private_key_file": str(key)})
+
+    @pytest.mark.parametrize("kind", ["ed25519", "rsa", "ecdsa"])
+    def test_load_encrypted_key(self, kind, tmp_path):
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+
+        priv = {
+            "ed25519": ed25519.Ed25519PrivateKey.generate,
+            "rsa": lambda: rsa.generate_private_key(65537, 2048),
+            "ecdsa": lambda: ec.generate_private_key(ec.SECP256R1()),
+        }[kind]()
+        key = tmp_path / "k"
+        key.write_bytes(
+            priv.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.BestAvailableEncryption(b"pw"))
+        )
+        cls = {"ed25519": paramiko.Ed25519Key, "rsa": paramiko.RSAKey, "ecdsa": paramiko.ECDSAKey}[kind]
+        client = Mock(spec=paramiko.SSHClient)
+        client.exec_command.return_value = (io.BytesIO(b""), io.BytesIO(b"/home/u"), io.BytesIO(b""))
+        with patch("paramiko.SSHClient", return_value=client):
+            conn = SshConnection({**self.CONFIG, "private_key_file": str(key), "key_password": "pw"})
+        assert isinstance(conn.private_key, cls)

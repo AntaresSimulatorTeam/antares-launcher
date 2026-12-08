@@ -160,7 +160,10 @@ def verify_connection(connection: ssh_connection.SshConnection, display: Display
     if connection.test_connection():
         display.show_message(f"SSH connection to {connection.host} established", __name__)
     else:
-        raise Exception(f"Could not establish SSH connection to {connection.host}")
+        raise Exception(
+            f"Could not establish SSH connection to {connection.host}"
+            f" after {connection.attempts_made} attempt(s): {connection.last_error!r}"
+        )
 
 
 def get_ssh_config_dict(
