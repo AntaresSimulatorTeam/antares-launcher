@@ -13,7 +13,7 @@ from antareslauncher import __author__, __project_name__
 # detect incompatibility problems.
 # Warning: this package is used as a library, so you should not constrain the versions too much.
 install_requires = [
-    "paramiko~= 3.4.1",
+    "paramiko~= 5.1.0",
     "antares-study-version~= 1.0.18",
     "PyYAML",
     "tinydb < 4.8",
