@@ -13,7 +13,7 @@ from antareslauncher import __author__, __project_name__
 # detect incompatibility problems.
 # Warning: this package is used as a library, so you should not constrain the versions too much.
 install_requires = [
-    "paramiko~= 3.4.1",
+    "paramiko~= 5.1.0",
     "antares-study-version~= 1.0.18",
     "PyYAML",
     "tinydb < 4.8",
@@ -59,7 +59,7 @@ pyinstaller_requires = [
 
 setup(
     name=__project_name__,
-    version="1.6.0",
+    version="1.7.0",
     description="Antares_Launcher to run Antares on a remote linux machine",
     long_description=pathlib.Path("README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",

@@ -8,6 +8,14 @@ npx auto-changelog -l false --hide-empty-releases  -v v1.3.1 -o CHANGES.out.md
 ``` 
 -->
 
+## [1.7.0] - 2026-12-15
+
+### Changed
+
+* feat(queue): add job ID to squeue format [#112](https://github.com/AntaresSimulatorTeam/antares-launcher/pull/112)
+* fix(retrieve)!: keep jobs on transient failures instead of giving them up [#118](https://github.com/AntaresSimulatorTeam/antares-launcher/pull/118)
+* build(deps)!: bump paramiko to 5.1.0 [#119](https://github.com/AntaresSimulatorTeam/antares-launcher/pull/119)
+
 ## [1.6.0] - 2026-07-28
 
 ### Changed
